@@ -46,6 +46,7 @@ import {
   toAppError,
 } from "@/api";
 import { formatDuration } from "@/components/VideoCard";
+import { SeekSlider } from "@/components/SeekSlider";
 import { mediaSrc } from "@/media";
 import type {
   CommentItem,
@@ -833,15 +834,14 @@ export function FeaturedPage() {
             {formatDuration(progress.time)} /{" "}
             {formatDuration(progress.duration)}
           </span>
-          <input
+          <SeekSlider
+            key={`seek:${session?.bvid}:${session?.cid}`}
             className="progress"
-            type="range"
-            min={0}
-            max={Math.max(progress.duration, 1)}
-            step={0.1}
+            max={progress.duration}
             value={progress.time}
-            aria-label="播放进度"
-            onChange={(e) => void playerSeek(Number(e.target.value))}
+            label="播放进度"
+            onCommit={playerSeek}
+            onError={(err) => setError(toAppError(err).message)}
           />
         </div>
         <div className="featured-tools" data-wheel-navigation="ignore">
@@ -851,13 +851,14 @@ export function FeaturedPage() {
             data-wheel-navigation="ignore"
           >
             <Volume2 aria-hidden="true" />
-            <input
-              type="range"
-              min={0}
+            <SeekSlider
+              key={`volume:${session?.bvid}:${session?.cid}`}
               max={130}
+              step={1}
               value={progress.volume}
-              aria-label="音量"
-              onChange={(e) => void playerSetVolume(Number(e.target.value))}
+              label="音量"
+              onCommit={playerSetVolume}
+              onError={(err) => setError(toAppError(err).message)}
             />
             <span>{Math.round(progress.volume)}</span>
           </label>

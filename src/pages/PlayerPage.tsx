@@ -45,6 +45,7 @@ import { formatDuration } from "@/components/VideoCard";
 import { WindowTitleBar } from "@/components/WindowTitleBar";
 import { mediaSrc } from "@/media";
 import { isHotkeyIgnored } from "@/lib/hotkeys";
+import { SeekSlider } from "@/components/SeekSlider";
 import {
   type ReturnNavigationState,
   routeSource,
@@ -93,18 +94,26 @@ export function PlayerPage() {
   const [fontSize, setFontSize] = useState(String(danmakuFontSize));
   const [opacity, setOpacity] = useState(String(danmakuOpacity));
   const [area, setArea] = useState(String(danmakuArea));
-  const [tripled, setTripled] = useState(false);
   const [savedLater, setSavedLater] = useState(false);
   const [danmakuPanelOpen, setDanmakuPanelOpen] = useState(false);
   const [theater, setTheater] = useState(readTheaterMode);
   const [liked, setLiked] = useState(false);
   const [coined, setCoined] = useState(false);
   const [faved, setFaved] = useState(false);
+  const tripled = liked && coined && faved;
   const [following, setFollowing] = useState(false);
   const [danmakuText, setDanmakuText] = useState("");
   const [commentText, setCommentText] = useState("");
   const loginOpen = useAuthStore((state) => state.loginOpen);
   const profile = useAuthStore((state) => state.profile);
+  // A new route, part or account invalidates every outstanding interaction.
+  const interactionScope = useMemo(
+    () => ({ pending: new Set<string>(), revision: { archive: 0, follow: 0 } }),
+    [bvid, detail?.aid, detail?.owner_mid, session?.cid, profile],
+  );
+  const interactionScopeRef = useRef<typeof interactionScope | null>(interactionScope);
+  interactionScopeRef.current = interactionScope;
+  const [pendingActions, setPendingActions] = useState<string[]>([]);
   const [countdown, setCountdown] = useState<{
     left: number;
     label: string;
@@ -133,12 +142,13 @@ export function PlayerPage() {
 
   // 打开新视频时复位交互状态
   useEffect(() => {
-    setTripled(false);
     setSavedLater(false);
     setDanmakuPanelOpen(false);
     setCountdown(null);
     setSideTab("intro");
     setComments([]);
+    setDanmakuText("");
+    setCommentText("");
     endingRef.current = false;
   }, [bvid, session?.cid]);
 
@@ -276,6 +286,8 @@ export function PlayerPage() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isHotkeyIgnored(event.target)) return;
       if (event.code === "KeyT" && !event.repeat) {
         event.preventDefault();
         setTheater((current) => {
@@ -290,7 +302,6 @@ export function PlayerPage() {
         setDanmakuPanelOpen(false);
         return;
       }
-      if (isHotkeyIgnored(event.target)) return;
       if (event.code === "Space") {
         event.preventDefault();
         void playerTogglePause();
@@ -320,6 +331,9 @@ export function PlayerPage() {
   useEffect(() => {
     if (!bvid) return;
     let cancelled = false;
+    setSession(null);
+    setDetail(null);
+    setError("");
     appliedDefaults.current = null;
     playerOpen(bvid)
       .then(async (next) => {
@@ -453,80 +467,126 @@ export function PlayerPage() {
     return false;
   }
 
+  function interactionError(err: unknown) {
+    const error = toAppError(err);
+    setError(error.message);
+    if (error.code === "unauthenticated") {
+      useAuthStore.getState().setProfile(null);
+      useAuthStore.getState().setLoginOpen(true);
+    }
+  }
+
   useEffect(() => {
+    interactionScopeRef.current = interactionScope;
+    setPendingActions([]);
+    setLiked(false);
+    setCoined(false);
+    setFaved(false);
+    setFollowing(false);
+    setSavedLater(false);
+    let cancelled = false;
+    const current = () => !cancelled && interactionScopeRef.current === interactionScope;
     const aid = detail?.aid;
-    if (!aid || !profile) return;
-    void archiveRelation(aid)
-      .then((relation) => {
-        setLiked(relation.liked);
-        setCoined(relation.coin_count > 0);
-        setFaved(relation.faved);
-      })
-      .catch(() => {});
-    if (!detail.owner_mid) return;
-    void userCard(detail.owner_mid)
-      .then((card) => setFollowing(card.following))
-      .catch(() => {});
-  }, [detail?.aid, detail?.owner_mid, profile]);
+    const revision = { ...interactionScope.revision };
+    if (aid && detail?.bvid === bvid && profile) {
+      void archiveRelation(aid)
+        .then((relation) => {
+          if (!current() || interactionScope.revision.archive !== revision.archive) return;
+          setLiked(relation.liked);
+          setCoined(relation.coin_count > 0);
+          setFaved(relation.faved);
+        })
+        .catch((err) => { if (current()) interactionError(err); });
+      if (detail.owner_mid) {
+        void userCard(detail.owner_mid)
+          .then((card) => {
+            if (current() && interactionScope.revision.follow === revision.follow) setFollowing(card.following);
+          })
+          .catch((err) => { if (current()) interactionError(err); });
+      }
+    }
+    return () => {
+      cancelled = true;
+      if (interactionScopeRef.current === interactionScope) interactionScopeRef.current = null;
+    };
+  }, [interactionScope]);
+
+  async function interact<T>(key: string, task: () => Promise<T>, apply: (result: T) => void) {
+    const scope = interactionScope;
+    if (interactionScopeRef.current !== scope || detail?.bvid !== bvid || !requireLogin() || scope.pending.has(key)) return false;
+    scope.pending.add(key);
+    if (key === "archive" || key === "follow") scope.revision[key] += 1;
+    setPendingActions([...scope.pending]);
+    setError("");
+    try {
+      const result = await task();
+      if (interactionScopeRef.current !== scope) return false;
+      apply(result);
+      return true;
+    } catch (err) {
+      if (interactionScopeRef.current === scope) interactionError(err);
+      return false;
+    } finally {
+      scope.pending.delete(key);
+      if (interactionScopeRef.current === scope) setPendingActions([...scope.pending]);
+    }
+  }
 
   async function toggleLike() {
-    if (!detail || !requireLogin()) return;
-    await archiveLike(detail.aid, liked);
-    setLiked(!liked);
+    if (!detail) return;
+    await interact("archive", () => archiveLike(detail.aid, liked), () => {
+      setLiked(!liked);
+    });
   }
 
   async function addCoin() {
-    if (!detail || coined || !requireLogin()) return;
-    await archiveCoin(detail.aid);
-    setCoined(true);
+    if (!detail || coined) return;
+    await interact("archive", () => archiveCoin(detail.aid), () => setCoined(true));
   }
 
   async function addFav() {
-    if (!detail || faved || !requireLogin()) return;
-    await archiveFav(detail.aid);
-    setFaved(true);
+    if (!detail || faved) return;
+    await interact("archive", () => archiveFav(detail.aid), () => setFaved(true));
   }
 
   async function toggleFollow() {
-    if (!detail?.owner_mid || !requireLogin()) return;
-    await followMod(detail.owner_mid, !following);
-    setFollowing(!following);
+    const mid = detail?.owner_mid;
+    if (!mid) return;
+    await interact("follow", () => followMod(mid, !following), () => setFollowing(!following));
   }
 
   async function sendDanmaku() {
-    if (!session || !detail || !danmakuText.trim() || !requireLogin()) return;
-    await danmakuSend(detail.aid, session.cid, session.bvid, danmakuText.trim(), Math.floor(progress.time * 1000));
-    setDanmakuText("");
+    if (!session || !detail || !danmakuText.trim()) return;
+    await interact("danmaku", () => danmakuSend(detail.aid, session.cid, session.bvid, danmakuText.trim(), Math.floor(progress.time * 1000)), () => {
+      setDanmakuText((current) => current === danmakuText ? "" : current);
+    });
   }
 
   async function sendComment() {
-    if (!detail || !commentText.trim() || !requireLogin()) return;
-    await replyAdd(detail.aid, commentText.trim());
-    setCommentText("");
-    setComments(await replyList(detail.aid).then((page) => page.items));
+    if (!detail || !commentText.trim()) return;
+    const sent = await interact("comment", () => replyAdd(detail.aid, commentText.trim()), () => {
+      setCommentText((current) => current === commentText ? "" : current);
+    });
+    if (sent) await interact("comments", () => replyList(detail.aid), (page) => setComments(page.items));
   }
 
   async function sendTriple() {
     const aid = detail?.aid;
     if (!aid || tripled) return;
-    try {
-      await archiveTriple(aid);
-      setTripled(true);
-    } catch (err) {
-      setError(toAppError(err).message);
-    }
+    await interact("archive", () => archiveTriple(aid), (result) => {
+      setLiked(result.like);
+      setCoined(result.coin);
+      setFaved(result.fav);
+    });
   }
 
   async function saveWatchLater() {
     const aid = detail?.aid;
     if (!aid || savedLater) return;
-    try {
-      await watchlaterSave(aid);
+    await interact("watchlater", () => watchlaterSave(aid), () => {
       setSavedLater(true);
       toast.success("已加入稍后再看");
-    } catch (err) {
-      setError(toAppError(err).message);
-    }
+    });
   }
 
   function openSpace() {
@@ -543,16 +603,9 @@ export function PlayerPage() {
 
   return (
     <div className="player-route-shell">
-      <WindowTitleBar />
-      {detail?.cover ? (
-        <div
-          className="player-backdrop"
-          style={{ backgroundImage: `url(${mediaSrc(detail.cover)})` }}
-        />
-      ) : null}
-      <div className={`player-page${theater ? " is-theater" : ""}${danmakuPanelOpen ? " settings-open" : ""}`}>
-        <section className="player-main">
-        <header className="player-topbar">
+      <WindowTitleBar
+        className="player-titlebar"
+        leading={
           <button
             type="button"
             className="player-icon-button"
@@ -562,9 +615,12 @@ export function PlayerPage() {
           >
             <ArrowLeft aria-hidden="true" />
           </button>
-          <div className="player-heading">
+        }
+      >
+          <div className="player-heading" data-tauri-drag-region>
             <div
               className="player-title"
+              data-tauri-drag-region
               title={session?.title ?? detail?.title ?? "正在打开…"}
             >
               {session?.title ?? detail?.title ?? "正在打开…"}
@@ -585,15 +641,15 @@ export function PlayerPage() {
             </div>
           </div>
           <div className="player-top-actions">
-            <button type="button" aria-pressed={liked} onClick={() => void toggleLike()}>点赞</button>
-            <button type="button" aria-pressed={coined} onClick={() => void addCoin()}>投币</button>
-            <button type="button" aria-pressed={faved} onClick={() => void addFav()}>收藏</button>
-            <button type="button" aria-pressed={following} onClick={() => void toggleFollow()}>{following ? "已关注" : "关注"}</button>
+            <button type="button" disabled={!detail || pendingActions.includes("archive")} aria-pressed={liked} onClick={() => void toggleLike()}>点赞</button>
+            <button type="button" disabled={!detail || coined || pendingActions.includes("archive")} aria-pressed={coined} onClick={() => void addCoin()}>投币</button>
+            <button type="button" disabled={!detail || faved || pendingActions.includes("archive")} aria-pressed={faved} onClick={() => void addFav()}>收藏</button>
+            <button type="button" disabled={!detail || pendingActions.includes("follow")} aria-pressed={following} onClick={() => void toggleFollow()}>{following ? "已关注" : "关注"}</button>
             <button type="button" aria-pressed={theater} onClick={() => setTheater((current) => { const next = !current; writeTheaterMode(next); return next; })}>宽屏</button>
             <button
               type="button"
               className={`player-action-button${tripled ? " is-active" : ""}`}
-              disabled={!detail?.aid || tripled}
+              disabled={!detail?.aid || tripled || pendingActions.includes("archive")}
               aria-label={tripled ? "已三连" : "三连"}
               title={tripled ? "已三连" : "三连"}
               onClick={() => void sendTriple()}
@@ -604,7 +660,7 @@ export function PlayerPage() {
             <button
               type="button"
               className={`player-action-button${savedLater ? " is-active" : ""}`}
-              disabled={!detail?.aid || savedLater}
+              disabled={!detail?.aid || savedLater || pendingActions.includes("watchlater")}
               aria-label={savedLater ? "已加入稍后再看" : "稍后再看"}
               title={savedLater ? "已加入稍后再看" : "稍后再看"}
               onClick={() => void saveWatchLater()}
@@ -613,7 +669,15 @@ export function PlayerPage() {
               <span>{savedLater ? "已加入" : "稍后再看"}</span>
             </button>
           </div>
-        </header>
+      </WindowTitleBar>
+      {detail?.cover ? (
+        <div
+          className="player-backdrop"
+          style={{ backgroundImage: `url(${mediaSrc(detail.cover)})` }}
+        />
+      ) : null}
+      <div className={`player-page${theater ? " is-theater" : ""}${danmakuPanelOpen ? " settings-open" : ""}`}>
+        <section className="player-main">
         <div
           className="player-stage"
           ref={stageRef}
@@ -638,19 +702,18 @@ export function PlayerPage() {
         ) : null}
         <form className="player-compose" onSubmit={(event) => { event.preventDefault(); void sendDanmaku(); }}>
           <input aria-label="发弹幕" value={danmakuText} onChange={(event) => setDanmakuText(event.target.value)} placeholder="发一条弹幕" />
-          <button type="submit">发送弹幕</button>
+          <button type="submit" disabled={pendingActions.includes("danmaku")}>发送弹幕</button>
         </form>
         <footer className="player-controls">
           <div className="player-timeline">
-            <input
+            <SeekSlider
+              key={`seek:${session?.bvid}:${session?.cid}`}
               className="progress"
-              type="range"
-              min={0}
-              max={Math.max(progress.duration, 1)}
-              step={0.1}
+              max={progress.duration}
               value={progress.time}
-              aria-label="进度"
-              onChange={(e) => void playerSeek(Number(e.target.value))}
+              label="播放进度"
+              onCommit={playerSeek}
+              onError={(err) => setError(toAppError(err).message)}
             />
             <span className="time-label">
               {formatDuration(progress.time)} / {formatDuration(progress.duration)}
@@ -673,13 +736,14 @@ export function PlayerPage() {
               </button>
               <label className="player-volume" title="音量">
                 <Volume2 aria-hidden="true" />
-                <input
-                  type="range"
-                  min={0}
+                <SeekSlider
+                  key={`volume:${session?.bvid}:${session?.cid}`}
                   max={130}
+                  step={1}
                   value={progress.volume}
-                  aria-label="音量"
-                  onChange={(e) => void playerSetVolume(Number(e.target.value))}
+                  label="音量"
+                  onCommit={playerSetVolume}
+                  onError={(err) => setError(toAppError(err).message)}
                 />
                 <span>{progress.volume}</span>
               </label>
@@ -862,7 +926,7 @@ export function PlayerPage() {
 
           <form onSubmit={(event) => { event.preventDefault(); void sendComment(); }}>
               <input aria-label="发表评论" value={commentText} onChange={(event) => setCommentText(event.target.value)} placeholder="发一条评论" />
-              <button type="submit">发送评论</button>
+              <button type="submit" disabled={pendingActions.includes("comment")}>发送评论</button>
             </form>
             {sideTab === "intro" ? (
             <div className="player-side-scroll">

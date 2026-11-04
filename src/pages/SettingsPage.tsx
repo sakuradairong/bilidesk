@@ -73,7 +73,10 @@ export function SettingsPage() {
           <span className={theme === "dark" ? "is-dark" : ""}>深色</span>
           <span>跟随系统</span>
         </div>
-        <div className="danmaku-preview" data-size={danmakuFontSize} data-opacity={danmakuOpacity} data-bold={danmakuBold ? "true" : "false"}>
+        <div
+          className="danmaku-preview"
+          style={{ fontSize: `${danmakuFontSize}px`, opacity: danmakuOpacity, fontWeight: danmakuBold ? 700 : 400 }}
+        >
           弹幕预览 · {ACCENTS.find((item) => item.key === accent)?.label}
         </div>
         <div className="flex items-center justify-between gap-4">

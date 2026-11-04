@@ -14,6 +14,7 @@ import {
 import { mediaSrc } from "@/media";
 import { routeSource } from "@/lib/watch";
 import { cn } from "@/lib/utils";
+import { isHotkeyIgnored } from "@/lib/hotkeys";
 import { useAuthStore } from "@/stores/auth";
 
 const nav = [
@@ -42,8 +43,11 @@ export function AppShell() {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const search = searchRef.current;
-      if (!search) return;
-      if ((event.ctrlKey && event.key.toLowerCase() === "k") || (event.key === "/" && document.activeElement !== search)) {
+      if (!search || event.defaultPrevented || event.isComposing) return;
+      const focusShortcut = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k";
+      const slashShortcut = event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && !isHotkeyIgnored(event.target);
+      // Ctrl/Cmd+K is an explicit focus command; bare "/" must remain text in editors.
+      if (!search.closest('[inert]') && !document.querySelector('[role="dialog"], [role="alertdialog"]') && (focusShortcut || slashShortcut)) {
         event.preventDefault();
         search.focus();
       } else if (event.key === "Escape" && document.activeElement === search) {

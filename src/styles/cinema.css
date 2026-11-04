@@ -52,17 +52,16 @@
   flex: 1;
   flex-direction: column;
 }
-.player-topbar {
-  display: flex;
-  min-height: 60px;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--playback-border);
+.player-titlebar {
   background: var(--playback-panel);
   color: var(--playback-text);
 }
+.player-titlebar .window-titlebar-leading {
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+}
+.player-titlebar .window-titlebar-slot { gap: 12px; }
 .player-icon-button,
 .player-play-button {
   display: grid;
@@ -128,6 +127,14 @@
   flex: 0 0 auto;
   gap: 8px;
 }
+.player-top-actions > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.player-top-actions > button[aria-pressed="true"] { color: var(--primary); }
+.player-top-actions > button:disabled { opacity: 0.5; cursor: default; }
 .player-action-button,
 .player-toggle-button {
   display: inline-flex;
@@ -582,6 +589,17 @@
   white-space: nowrap;
 }
 .progress { flex: 1; accent-color: var(--primary); }
+.seek-slider { appearance: none; height: 20px; background: transparent; cursor: pointer; }
+.seek-slider:disabled { cursor: default; opacity: 0.4; }
+.seek-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: rgb(255 255 255 / 24%); }
+.seek-slider:hover::-webkit-slider-runnable-track,
+.seek-slider:focus-visible::-webkit-slider-runnable-track { height: 6px; }
+.seek-slider::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--primary); }
+.seek-slider:hover::-webkit-slider-thumb,
+.seek-slider:focus-visible::-webkit-slider-thumb { margin-top: -3px; }
+.seek-slider::-moz-range-track { height: 4px; border-radius: 4px; background: rgb(255 255 255 / 24%); }
+.seek-slider:hover::-moz-range-track { height: 6px; }
+.seek-slider::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--primary); }
 .time-label {
   color: oklch(0.7 0.02 260);
   font-variant-numeric: tabular-nums;
@@ -1012,10 +1030,7 @@ html.featured-mode .app-content-frame { height: 100%; width: 100%; max-width: no
 }
 
 @media (max-width: 1100px) {
-  .player-topbar {
-    min-height: 56px;
-    padding-inline: 12px;
-  }
+  .player-top-actions { gap: 4px; }
   .player-action-button {
     width: 38px;
     padding-inline: 0;
@@ -1074,10 +1089,6 @@ html.featured-mode .app-content-frame { height: 100%; width: 100%; max-width: no
 }
 
 @media (max-height: 680px) {
-  .player-topbar {
-    min-height: 54px;
-    padding-block: 6px;
-  }
   .player-page footer.player-controls {
     gap: 7px;
     padding-block: 8px 9px;
