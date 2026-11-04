@@ -22,16 +22,7 @@ export function WatchLaterPage() {
     try {
       const list = await watchlaterList();
       setRaw(list);
-      setItems(
-        list.map((item) => ({
-          bvid: item.bvid,
-          title: item.title,
-          cover: item.cover,
-          owner: item.owner,
-          duration: item.duration,
-          views: 0,
-        })),
-      );
+      setItems(list.map((item) => ({ ...item, views: 0 })));
     } catch (err) {
       setError(toAppError(err).message);
     } finally {
@@ -74,6 +65,7 @@ export function WatchLaterPage() {
       <LoginRequired description="登录后可查看和管理云端稍后再看列表">
         <VideoGridPage
           items={items}
+          progresses={Object.fromEntries(raw.map((item) => [item.bvid, item.progress]))}
           loading={loading}
           error={error}
           onOpen={(bvid) =>

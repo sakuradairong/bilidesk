@@ -1,31 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { historyList, toAppError } from "@/api";
-import { VideoGridPage } from "@/pages/VideoGridPage";
-import { openWatch, routeSource } from "@/lib/watch";import type { HistoryItem, VideoCard } from "@/types";
+import { ErrorState } from "@/components/ErrorState";
+import { EmptyState } from "@/components/EmptyState";
+import { VideoCard } from "@/components/VideoCard";
+import { groupHistory } from "@/lib/history-groups";
+import { openWatch, routeSource } from "@/lib/watch";
+import type { HistoryItem } from "@/types";
 
 export function HistoryPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [items, setItems] = useState<VideoCard[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [items, setItems] = useState<HistoryItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const history: HistoryItem[] = await historyList();
-      setItems(
-        history.map((item) => ({
-          bvid: item.bvid,
-          title: item.title,
-          cover: item.cover,
-          owner: item.owner,
-          duration: 0,
-          views: 0,
-        })),
-      );
+      setItems(await historyList());
     } catch (err) {
       setError(toAppError(err).message);
     } finally {
@@ -37,21 +31,29 @@ export function HistoryPage() {
     void load();
   }, [load]);
 
+  const groups = groupHistory(items);
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">历史</h1>
-        <p className="text-sm text-muted-foreground">本地观看记录，保存在 SQLite</p>
-      </div>
-      <VideoGridPage
-        items={items}
-        loading={loading}
-        error={error}
-        onOpen={(bvid) => openWatch(navigate, bvid, routeSource(location))}
-        onRetry={() => void load()}
-        emptyTitle="还没有观看记录"
-        emptyDescription="打开任意视频后会出现在这里"
-      />
+    <div className="page-stack">
+      <header className="page-heading">
+        <p className="page-eyebrow">HISTORY</p>
+        <h1>历史</h1>
+      </header>
+      {error ? <ErrorState message={error} onRetry={() => void load()} /> : null}
+      {!loading && groups.length === 0 ? <EmptyState title="还没有观看记录" /> : null}
+      {groups.map((group) => (
+        <section key={group.key} className="history-group" aria-label={group.label}>
+          <h2>{group.label}</h2>
+          <div className="video-grid">
+            {group.items.map((item) => (
+              <VideoCard
+                key={item.bvid}
+                item={{ ...item, duration: 0, views: 0 }}
+                onOpen={(bvid) => openWatch(navigate, bvid, routeSource(location))}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

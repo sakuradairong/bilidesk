@@ -2,7 +2,6 @@ import {
   type MouseEvent,
   type ReactNode,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -35,7 +34,6 @@ import {
   feedSelected,
   playerOpenBackdrop,
   playerSeek,
-  playerSetBounds,
   playerSetDanmaku,
   playerSetSpeed,
   playerSetVolume,
@@ -59,6 +57,7 @@ import type {
 import { useAuthStore } from "@/stores/auth";
 import { useSettingsStore } from "@/stores/settings";
 import { isHotkeyIgnored } from "@/lib/hotkeys";
+import { useStageBounds } from "@/lib/useStageBounds";
 import {
   advanceWheelNavigation,
   createWheelNavigationState,
@@ -147,38 +146,7 @@ export function FeaturedPage() {
     };
   }, []);
 
-  useLayoutEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    let frame = 0;
-    const publish = () => {
-      if (loginOpen) {
-        void playerSetBounds({ x: -2400, y: 0, width: 16, height: 16 });
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 16 || rect.height < 16) return;
-      void playerSetBounds({
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-      });
-    };
-    const schedule = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(publish);
-    };
-    schedule();
-    const observer = new ResizeObserver(schedule);
-    observer.observe(el);
-    window.addEventListener("resize", schedule);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener("resize", schedule);
-    };
-  }, [loginOpen, commentsOpen]);
+  useStageBounds(stageRef, loginOpen ? "login" : null);
 
   useEffect(() => {
     const aid = detail?.aid;

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { feedSearch, toAppError } from "@/api";
 import { VideoGridPage } from "@/pages/VideoGridPage";
-import { openWatch, routeSource } from "@/lib/watch";import type { VideoCard } from "@/types";
+import { isCurrentSearchRequest, nextSearchRequest } from "@/lib/search-race";
+import { openWatch, routeSource } from "@/lib/watch";
+import type { VideoCard } from "@/types";
 
 export function SearchPage() {
   const [params] = useSearchParams();
@@ -10,12 +12,18 @@ export function SearchPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [items, setItems] = useState<VideoCard[]>([]);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const requestId = useRef(0);
+  const [hasMore, setHasMore] = useState(false);
+  const requestRef = useRef(0);
+  const [reload, setReload] = useState(0);
 
-  const load = useCallback(async () => {
-    const id = ++requestId.current;
+  useEffect(() => {
+    const id = nextSearchRequest(requestRef.current);
+    requestRef.current = id;
+    setPage(1);
+    setHasMore(false);
     if (!keyword) {
       setItems([]);
       setError("");
@@ -24,39 +32,52 @@ export function SearchPage() {
     }
     setLoading(true);
     setError("");
+    void feedSearch(keyword, 1)
+      .then((result) => {
+        if (!isCurrentSearchRequest(id, requestRef.current)) return;
+        setItems(result.items);
+        setHasMore(result.items.length > 0);
+      })
+      .catch((err) => {
+        if (!isCurrentSearchRequest(id, requestRef.current)) return;
+        setError(toAppError(err).message);
+      })
+      .finally(() => {
+        if (isCurrentSearchRequest(id, requestRef.current)) setLoading(false);
+      });
+  }, [keyword, reload]);
+
+  async function loadMore() {
+    const id = requestRef.current;
+    const next = page + 1;
+    setLoading(true);
     try {
-      const result = await feedSearch(keyword, 1);
-      if (id !== requestId.current) return;
-      setItems(result.items);
+      const result = await feedSearch(keyword, next);
+      if (!isCurrentSearchRequest(id, requestRef.current)) return;
+      setItems((current) => [...current, ...result.items]);
+      setPage(next);
+      setHasMore(result.items.length > 0);
     } catch (err) {
-      if (id !== requestId.current) return;
+      if (!isCurrentSearchRequest(id, requestRef.current)) return;
       setError(toAppError(err).message);
     } finally {
-      if (id === requestId.current) setLoading(false);
+      if (isCurrentSearchRequest(id, requestRef.current)) setLoading(false);
     }
-  }, [keyword]);
-
-  useEffect(() => {
-    void load();
-    return () => {
-      requestId.current += 1;
-    };
-  }, [load]);
+  }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight">搜索</h1>
-        <p className="text-sm text-muted-foreground">
-          {keyword ? `关键词：${keyword}` : "在顶栏输入关键词开始搜索"}
-        </p>
-      </div>
+    <div className="page-stack">
+      <header className="page-heading">
+        <p className="page-eyebrow">SEARCH</p>
+        <h1>{keyword ? `“${keyword}”` : "搜索"}</h1>
+      </header>
       <VideoGridPage
         items={items}
         loading={loading}
         error={error}
         onOpen={(bvid) => openWatch(navigate, bvid, routeSource(location))}
-        onRetry={() => void load()}
+        onMore={keyword && hasMore ? () => void loadMore() : undefined}
+        onRetry={() => setReload((current) => current + 1)}
         emptyTitle={keyword ? "没有找到相关视频" : "输入关键词搜索"}
       />
     </div>

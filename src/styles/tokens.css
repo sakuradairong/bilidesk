@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+:root {
+  --radius: 0.75rem;
+  --theme-pink: oklch(0.62 0.2 18);
+  --theme-cyan: oklch(0.53 0.11 215);
+  --theme-blue: oklch(0.5 0.16 262);
+  --theme-purple: oklch(0.5 0.16 300);
+  --theme-green: oklch(0.52 0.13 150);
+  --background: oklch(0.985 0.004 80);
+  --foreground: oklch(0.22 0.02 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.22 0.02 260);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.22 0.02 260);
+  --primary: var(--theme-pink);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0.01 80);
+  --secondary-foreground: oklch(0.3 0.02 260);
+  --muted: oklch(0.955 0.008 80);
+  --muted-foreground: oklch(0.5 0.02 260);
+  --accent: oklch(0.95 0.02 20);
+  --accent-foreground: oklch(0.35 0.08 8);
+  --destructive: oklch(0.55 0.2 25);
+  --border: oklch(0.9 0.01 80);
+  --input: oklch(0.9 0.01 80);
+  --ring: var(--theme-pink);
+}
+
+.dark,
+html.player-mode,
+html.featured-mode {
+  --theme-pink: oklch(0.72 0.12 8);
+  --theme-cyan: oklch(0.78 0.1 215);
+  --theme-blue: oklch(0.7 0.13 262);
+  --theme-purple: oklch(0.7 0.13 300);
+  --theme-green: oklch(0.72 0.12 150);
+  --background: oklch(0.18 0.015 260);
+  --foreground: oklch(0.95 0.01 80);
+  --card: oklch(0.22 0.015 260);
+  --card-foreground: oklch(0.95 0.01 80);
+  --popover: oklch(0.22 0.015 260);
+  --popover-foreground: oklch(0.95 0.01 80);
+  --primary-foreground: oklch(0.18 0.02 260);
+  --secondary: oklch(0.28 0.02 260);
+  --secondary-foreground: oklch(0.95 0.01 80);
+  --muted: oklch(0.28 0.02 260);
+  --muted-foreground: oklch(0.7 0.02 260);
+  --accent: oklch(0.3 0.03 20);
+  --accent-foreground: oklch(0.95 0.02 8);
+  --destructive: oklch(0.65 0.18 25);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 14%);
+  color-scheme: dark;
+}
+
+/* BiliOne 风格可选主题色（html[data-accent] 切换） */
+[data-accent="pink"] {
+  --primary: var(--theme-pink);
+  --ring: var(--theme-pink);
+}
+[data-accent="cyan"] {
+  --primary: var(--theme-cyan);
+  --ring: var(--theme-cyan);
+}
+[data-accent="blue"] {
+  --primary: var(--theme-blue);
+  --ring: var(--theme-blue);
+}
+[data-accent="purple"] {
+  --primary: var(--theme-purple);
+  --ring: var(--theme-purple);
+}
+[data-accent="green"] {
+  --primary: var(--theme-green);
+  --ring: var(--theme-green);
+}

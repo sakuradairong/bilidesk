@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import {
@@ -14,23 +14,33 @@ import {
 } from "lucide-react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  archiveCoin,
+  archiveFav,
+  archiveLike,
+  archiveRelation,
   archiveTriple,
+  danmakuSend,
+  followMod,
   playerOpen,
   playerProgressGet,
   playerProgressSave,
   playerSeek,
-  playerSetBounds,
   playerSetDanmaku,
   playerSetDanmakuPrefs,
   playerSetSpeed,
   playerSetVolume,
   playerStop,
   playerTogglePause,
+  replyAdd,
   replyList,
   toAppError,
+  userCard,
   videoView,
   watchlaterSave,
 } from "@/api";
+import { readTheaterMode, writeTheaterMode } from "@/lib/player-preferences";
+import { useStageBounds } from "@/lib/useStageBounds";
+import { useAuthStore } from "@/stores/auth";
 import { formatDuration } from "@/components/VideoCard";
 import { WindowTitleBar } from "@/components/WindowTitleBar";
 import { mediaSrc } from "@/media";
@@ -86,6 +96,15 @@ export function PlayerPage() {
   const [tripled, setTripled] = useState(false);
   const [savedLater, setSavedLater] = useState(false);
   const [danmakuPanelOpen, setDanmakuPanelOpen] = useState(false);
+  const [theater, setTheater] = useState(readTheaterMode);
+  const [liked, setLiked] = useState(false);
+  const [coined, setCoined] = useState(false);
+  const [faved, setFaved] = useState(false);
+  const [following, setFollowing] = useState(false);
+  const [danmakuText, setDanmakuText] = useState("");
+  const [commentText, setCommentText] = useState("");
+  const loginOpen = useAuthStore((state) => state.loginOpen);
+  const profile = useAuthStore((state) => state.profile);
   const [countdown, setCountdown] = useState<{
     left: number;
     label: string;
@@ -110,27 +129,7 @@ export function PlayerPage() {
     return () => document.documentElement.classList.remove("player-mode");
   }, []);
 
-  useLayoutEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const publish = () => {
-      const rect = el.getBoundingClientRect();
-      void playerSetBounds({
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-      });
-    };
-    publish();
-    const observer = new ResizeObserver(publish);
-    observer.observe(el);
-    window.addEventListener("resize", publish);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", publish);
-    };
-  }, []);
+  useStageBounds(stageRef, loginOpen ? "login" : null);
 
   // 打开新视频时复位交互状态
   useEffect(() => {
@@ -277,6 +276,15 @@ export function PlayerPage() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (event.code === "KeyT" && !event.repeat) {
+        event.preventDefault();
+        setTheater((current) => {
+          const next = !current;
+          writeTheaterMode(next);
+          return next;
+        });
+        return;
+      }
       if (event.code === "Escape" && danmakuPanelOpen) {
         event.preventDefault();
         setDanmakuPanelOpen(false);
@@ -298,13 +306,16 @@ export function PlayerPage() {
       } else if (event.code === "ArrowDown") {
         event.preventDefault();
         void playerSetVolume(Math.max(progressRef.current.volume - 5, 0));
+      } else if (event.code === "KeyD" && !event.repeat) {
+        event.preventDefault();
+        void toggleDanmaku();
       } else if (event.code === "Escape") {
         onBack();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [danmakuPanelOpen]);
+  }, [danmakuPanelOpen, danmaku, onBack]);
 
   useEffect(() => {
     if (!bvid) return;
@@ -436,6 +447,65 @@ export function PlayerPage() {
     }
   }
 
+  function requireLogin() {
+    if (profile) return true;
+    useAuthStore.getState().setLoginOpen(true);
+    return false;
+  }
+
+  useEffect(() => {
+    const aid = detail?.aid;
+    if (!aid || !profile) return;
+    void archiveRelation(aid)
+      .then((relation) => {
+        setLiked(relation.liked);
+        setCoined(relation.coin_count > 0);
+        setFaved(relation.faved);
+      })
+      .catch(() => {});
+    if (!detail.owner_mid) return;
+    void userCard(detail.owner_mid)
+      .then((card) => setFollowing(card.following))
+      .catch(() => {});
+  }, [detail?.aid, detail?.owner_mid, profile]);
+
+  async function toggleLike() {
+    if (!detail || !requireLogin()) return;
+    await archiveLike(detail.aid, liked);
+    setLiked(!liked);
+  }
+
+  async function addCoin() {
+    if (!detail || coined || !requireLogin()) return;
+    await archiveCoin(detail.aid);
+    setCoined(true);
+  }
+
+  async function addFav() {
+    if (!detail || faved || !requireLogin()) return;
+    await archiveFav(detail.aid);
+    setFaved(true);
+  }
+
+  async function toggleFollow() {
+    if (!detail?.owner_mid || !requireLogin()) return;
+    await followMod(detail.owner_mid, !following);
+    setFollowing(!following);
+  }
+
+  async function sendDanmaku() {
+    if (!session || !detail || !danmakuText.trim() || !requireLogin()) return;
+    await danmakuSend(detail.aid, session.cid, session.bvid, danmakuText.trim(), Math.floor(progress.time * 1000));
+    setDanmakuText("");
+  }
+
+  async function sendComment() {
+    if (!detail || !commentText.trim() || !requireLogin()) return;
+    await replyAdd(detail.aid, commentText.trim());
+    setCommentText("");
+    setComments(await replyList(detail.aid).then((page) => page.items));
+  }
+
   async function sendTriple() {
     const aid = detail?.aid;
     if (!aid || tripled) return;
@@ -480,7 +550,7 @@ export function PlayerPage() {
           style={{ backgroundImage: `url(${mediaSrc(detail.cover)})` }}
         />
       ) : null}
-      <div className="player-page">
+      <div className={`player-page${theater ? " is-theater" : ""}${danmakuPanelOpen ? " settings-open" : ""}`}>
         <section className="player-main">
         <header className="player-topbar">
           <button
@@ -515,6 +585,11 @@ export function PlayerPage() {
             </div>
           </div>
           <div className="player-top-actions">
+            <button type="button" aria-pressed={liked} onClick={() => void toggleLike()}>点赞</button>
+            <button type="button" aria-pressed={coined} onClick={() => void addCoin()}>投币</button>
+            <button type="button" aria-pressed={faved} onClick={() => void addFav()}>收藏</button>
+            <button type="button" aria-pressed={following} onClick={() => void toggleFollow()}>{following ? "已关注" : "关注"}</button>
+            <button type="button" aria-pressed={theater} onClick={() => setTheater((current) => { const next = !current; writeTheaterMode(next); return next; })}>宽屏</button>
             <button
               type="button"
               className={`player-action-button${tripled ? " is-active" : ""}`}
@@ -561,6 +636,10 @@ export function PlayerPage() {
             ) : null}
           </div>
         ) : null}
+        <form className="player-compose" onSubmit={(event) => { event.preventDefault(); void sendDanmaku(); }}>
+          <input aria-label="发弹幕" value={danmakuText} onChange={(event) => setDanmakuText(event.target.value)} placeholder="发一条弹幕" />
+          <button type="submit">发送弹幕</button>
+        </form>
         <footer className="player-controls">
           <div className="player-timeline">
             <input
@@ -683,7 +762,7 @@ export function PlayerPage() {
             >
               <div className="player-panel-heading">
                 <strong>弹幕设置</strong>
-                <span>对下一个视频生效</span>
+                <span>立即作用于当前播放</span>
               </div>
               <div className="player-danmaku-options">
                 <label>
@@ -781,7 +860,11 @@ export function PlayerPage() {
             </button>
           </div>
 
-          {sideTab === "intro" ? (
+          <form onSubmit={(event) => { event.preventDefault(); void sendComment(); }}>
+              <input aria-label="发表评论" value={commentText} onChange={(event) => setCommentText(event.target.value)} placeholder="发一条评论" />
+              <button type="submit">发送评论</button>
+            </form>
+            {sideTab === "intro" ? (
             <div className="player-side-scroll">
               <section className="player-owner-card">
                 {detail?.owner_face ? (

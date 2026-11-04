@@ -15,6 +15,7 @@ type Props = {
   emptyTitle?: string;
   emptyDescription?: string;
   ranked?: boolean;
+  progresses?: Record<string, number>;
 };
 
 export function VideoGridPage({
@@ -27,6 +28,7 @@ export function VideoGridPage({
   emptyTitle = "暂无内容",
   emptyDescription,
   ranked = false,
+  progresses,
 }: Props) {
   if (error && items.length === 0) {
     return <ErrorState message={error} onRetry={onRetry} />;
@@ -44,6 +46,7 @@ export function VideoGridPage({
             item={item}
             onOpen={onOpen}
             rank={ranked ? index + 1 : undefined}
+            progress={progresses?.[item.bvid]}
           />
         ))}
         {loading

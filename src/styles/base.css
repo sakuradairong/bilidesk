@@ -1,0 +1,59 @@
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 48%, transparent) transparent;
+    scrollbar-width: thin;
+  }
+  html,
+  body,
+  #root {
+    @apply h-full m-0;
+  }
+  html { color-scheme: light; }
+  html.dark { color-scheme: dark; }
+  *::-webkit-scrollbar { width: 10px; height: 10px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--muted-foreground) 48%, transparent);
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+    background-clip: padding-box;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 100% -20%, oklch(0.92 0.04 20 / 0.5), transparent),
+      radial-gradient(ellipse 60% 40% at -10% 30%, oklch(0.94 0.02 260 / 0.4), transparent);
+  }
+  .dark body {
+    background-image:
+      radial-gradient(ellipse 70% 45% at 100% -10%, oklch(0.3 0.05 8 / 0.35), transparent),
+      radial-gradient(ellipse 50% 35% at 0% 40%, oklch(0.25 0.03 260 / 0.4), transparent);
+  }
+  html.player-mode,
+  html.player-mode body,
+  html.player-mode #root,
+  html.featured-mode,
+  html.featured-mode body,
+  html.featured-mode #root {
+    background: #090b10 !important;
+    background-image: none !important;
+  }
+}
+
+.window-titlebar-button:focus-visible,
+.app-shell-nav-item:focus-visible,
+.app-settings-link:focus-visible,
+.section-chip:focus-visible,
+.pill-tab:focus-visible,
+.accent-swatch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.window-titlebar-button:focus-visible {
+  outline-offset: -3px;
+}

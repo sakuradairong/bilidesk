@@ -10,41 +10,46 @@ import {
 } from "@/components/ui/dialog";
 import { useAuthStore } from "@/stores/auth";
 
+type QrPhase = "waiting" | "scanned" | "confirmed" | "expired";
+
 type Props = {
   open: boolean;
 };
 
 export function LoginModal({ open }: Props) {
   const [url, setUrl] = useState("");
-  const [status, setStatus] = useState("准备二维码…");
+  const [phase, setPhase] = useState<QrPhase>("waiting");
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     let timer: number | undefined;
     let inFlight = false;
+    setPhase("waiting");
+    setUrl("");
+    setError("");
     (async () => {
       try {
         const start = await authQrStart();
         if (cancelled) return;
         setUrl(start.url);
-        setStatus("请使用哔哩哔哩 App 扫码");
-        setError("");
         timer = window.setInterval(async () => {
           if (cancelled || inFlight) return;
           inFlight = true;
           try {
             const poll = await authQrPoll(start.qrcode_key);
             if (cancelled) return;
-            if (poll.status === "scanned") setStatus("已扫描，请在手机上确认");
+            if (poll.status === "scanned") setPhase("scanned");
             if (poll.status === "confirmed" && poll.profile) {
+              setPhase("confirmed");
               if (timer) window.clearInterval(timer);
               useAuthStore.getState().setProfile(poll.profile);
-              useAuthStore.getState().setLoginOpen(false);
+              window.setTimeout(() => useAuthStore.getState().setLoginOpen(false), 700);
             }
             if (poll.status === "expired") {
-              setStatus("二维码已过期，请关闭后重试");
+              setPhase("expired");
               if (timer) window.clearInterval(timer);
             }
           } catch (err) {
@@ -61,27 +66,32 @@ export function LoginModal({ open }: Props) {
       cancelled = true;
       if (timer) window.clearInterval(timer);
     };
-  }, [open]);
+  }, [open, attempt]);
+
+  const label = {
+    waiting: "请使用哔哩哔哩 App 扫码",
+    scanned: "已扫描，请在手机上确认",
+    confirmed: "登录成功",
+    expired: "二维码已过期",
+  }[phase];
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && useAuthStore.getState().setLoginOpen(false)}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="login-dialog sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>扫码登录</DialogTitle>
           <DialogDescription>使用网页端登录态，不冒充官方客户端。</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col items-center gap-3 py-2">
-          {url ? (
-            <div className="rounded-lg bg-white p-3 shadow-sm">
-              <QRCodeSVG value={url} size={180} />
-            </div>
+        <div className={`login-qr is-${phase}`}>
+          {url && phase !== "expired" ? (
+            <QRCodeSVG value={url} size={180} />
           ) : (
-            <div className="flex size-[180px] items-center justify-center rounded-lg bg-muted text-sm text-muted-foreground">
-              加载中…
-            </div>
+            <button type="button" onClick={() => setAttempt((current) => current + 1)}>
+              重新获取
+            </button>
           )}
-          <p className="text-sm text-muted-foreground">{status}</p>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+          <p>{label}</p>
+          {error ? <p className="login-error">{error}</p> : null}
         </div>
       </DialogContent>
     </Dialog>

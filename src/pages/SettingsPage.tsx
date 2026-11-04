@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { playerSetDanmakuPrefs } from "@/api";
 import { ACCENTS, useSettingsStore } from "@/stores/settings";
 import type { ThemeMode } from "@/types";
 import { cn } from "@/lib/utils";
@@ -39,7 +40,7 @@ export function SettingsPage() {
   const setKey = useSettingsStore((s) => s.setKey);
 
   return (
-    <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight">
           设置
@@ -66,6 +67,14 @@ export function SettingsPage() {
               <SelectItem value="system">跟随系统</SelectItem>
             </SelectContent>
           </Select>
+        </div>
+        <div className="settings-preview" aria-hidden="true">
+          <span className={theme === "dark" ? "is-dark" : ""}>浅色</span>
+          <span className={theme === "dark" ? "is-dark" : ""}>深色</span>
+          <span>跟随系统</span>
+        </div>
+        <div className="danmaku-preview" data-size={danmakuFontSize} data-opacity={danmakuOpacity} data-bold={danmakuBold ? "true" : "false"}>
+          弹幕预览 · {ACCENTS.find((item) => item.key === accent)?.label}
         </div>
         <div className="flex items-center justify-between gap-4">
           <Label>主题色</Label>
@@ -106,7 +115,7 @@ export function SettingsPage() {
           <Label htmlFor="dm-font">默认字号</Label>
           <Select
             value={String(danmakuFontSize)}
-            onValueChange={(v) => void setKey("danmaku_font_size", v)}
+            onValueChange={(v) => { void setKey("danmaku_font_size", v); void playerSetDanmakuPrefs({ fontSize: Number(v) }); }}
           >
             <SelectTrigger id="dm-font" className="w-40">
               <SelectValue />
@@ -122,7 +131,7 @@ export function SettingsPage() {
           <Label htmlFor="dm-rows">默认密度</Label>
           <Select
             value={String(danmakuMaxRows)}
-            onValueChange={(v) => void setKey("danmaku_max_rows", v)}
+            onValueChange={(v) => { void setKey("danmaku_max_rows", v); void playerSetDanmakuPrefs({ maxRows: Number(v) }); }}
           >
             <SelectTrigger id="dm-rows" className="w-40">
               <SelectValue />
@@ -138,7 +147,7 @@ export function SettingsPage() {
           <Label htmlFor="dm-opacity">透明度</Label>
           <Select
             value={String(danmakuOpacity)}
-            onValueChange={(v) => void setKey("danmaku_opacity", v)}
+            onValueChange={(v) => { void setKey("danmaku_opacity", v); void playerSetDanmakuPrefs({ opacity: Number(v) }); }}
           >
             <SelectTrigger id="dm-opacity" className="w-40">
               <SelectValue />
@@ -154,7 +163,7 @@ export function SettingsPage() {
           <Label htmlFor="dm-area">显示区域</Label>
           <Select
             value={String(danmakuArea)}
-            onValueChange={(v) => void setKey("danmaku_area", v)}
+            onValueChange={(v) => { void setKey("danmaku_area", v); void playerSetDanmakuPrefs({ displayArea: Number(v) }); }}
           >
             <SelectTrigger id="dm-area" className="w-40">
               <SelectValue />
@@ -171,13 +180,14 @@ export function SettingsPage() {
           <Switch
             id="dm-bold"
             checked={danmakuBold}
-            onCheckedChange={(checked) =>
-              void setKey("danmaku_bold", checked ? "true" : "false")
-            }
+            onCheckedChange={(checked) => {
+              void setKey("danmaku_bold", checked ? "true" : "false");
+              void playerSetDanmakuPrefs({ bold: checked });
+            }}
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          弹幕样式对下一个打开的视频生效
+          弹幕样式会立即作用于当前播放
         </p>
       </section>
 
@@ -185,19 +195,7 @@ export function SettingsPage() {
         <h2 className="text-sm font-semibold">播放</h2>
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="vol">默认音量</Label>
-          <Select
-            value={String(defaultVolume)}
-            onValueChange={(v) => void setKey("default_volume", v)}
-          >
-            <SelectTrigger id="vol" className="w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="50">50</SelectItem>
-              <SelectItem value="80">80</SelectItem>
-              <SelectItem value="100">100</SelectItem>
-            </SelectContent>
-          </Select>
+          <input id="vol" type="range" min={0} max={130} value={defaultVolume} aria-label="默认音量" onChange={(event) => void setKey("default_volume", event.target.value)} />
         </div>
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="speed">默认倍速</Label>

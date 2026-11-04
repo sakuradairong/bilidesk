@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { LoginModal } from "@/components/LoginModal";
 import { Toaster } from "@/components/ui/sonner";
+import { useAuthStore } from "@/stores/auth";
 import { AppShell } from "@/layouts/AppShell";
 import { FavoritesPage } from "@/pages/FavoritesPage";
 import { FeaturedPage } from "@/pages/FeaturedPage";
@@ -15,6 +17,7 @@ import { useSettingsStore } from "@/stores/settings";
 
 export default function App() {
   const loadSettings = useSettingsStore((s) => s.load);
+  const loginOpen = useAuthStore((state) => state.loginOpen);
 
   useEffect(() => {
     void loadSettings();
@@ -48,7 +51,8 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
-      <Toaster position="top-center" />
+      <LoginModal open={loginOpen} />
+      <Toaster position="bottom-right" />
     </BrowserRouter>
   );
 }
