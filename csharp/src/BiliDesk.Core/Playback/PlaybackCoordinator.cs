@@ -11,7 +11,8 @@ namespace BiliDesk.Core.Playback;
 /// <item>停止失败或超时会进入 Faulted 并保留 backend 引用，不假装资源已释放；
 ///       此时新的 Open 一律拒绝，只有成功重试 Stop 才能继续。</item>
 /// <item>后端事件必须带会话身份；旧会话事件与旧 Stop 请求都不会影响新会话。</item>
-/// <item>快照通知在内部锁之外触发，订阅回调可以安全地读取快照或再次调用协调器。</item>
+/// <item>请求 generation 只裁决尚未提交的 Open；活跃会话按 owner 身份接受事件。</item>
+/// <item>操作期间只入队快照，释放 gate 后按 revision 顺序派发；回调可同步调用协调器。</item>
 /// </list>
 /// </summary>
 public sealed class PlaybackCoordinator : IAsyncDisposable
@@ -37,6 +38,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     private long _nextSessionValue;
     private long _latestRequestedSessionValue;
     private int _draining;
+    private int _notificationDeferrals;
     private bool _disposed;
 
     public PlaybackCoordinator(
@@ -56,7 +58,12 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         _stopTimeout = timeout;
     }
 
-    /// <summary>快照变更通知。回调在内部锁之外同步触发；回调抛出的异常会被吞掉，不影响协调器状态。</summary>
+    /// <summary>
+    /// 快照按 revision 顺序串行通知，不保证 UI 线程。Open/Stop/Dispose 持有 gate 时只入队，
+    /// 释放后由操作完成线程或后端事件线程派发。回调可以同步查询或调用协调器；再入操作不等待
+    /// 正在执行的派发，其快照在当前回调返回后依序通知。快照可能早于查询到的当前状态；
+    /// 订阅者不得等待后续通知或尚未返回的外层操作。回调异常被隔离。
+    /// </summary>
     public event Action<PlaybackSnapshot>? SnapshotChanged;
 
     public PlaybackSnapshot Snapshot
@@ -91,25 +98,26 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
         ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
 
         // 身份在进入队列前分配，因此“先调用”的请求即使后完成也能被识别为旧请求。
         var sessionId = new PlaybackSessionId(Interlocked.Increment(ref _nextSessionValue));
         AdvanceLatestRequested(sessionId.Value);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
             return await OpenCoreAsync(request, sessionId, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _gate.Release();
-            DrainNotifications();
+            ExitOperation();
         }
     }
 
-    /// <summary>停止当前会话。没有活跃会话时幂等成功。</summary>
+    /// <summary>停止调用时采样的当前会话。采样时空闲则幂等成功，不停止后来建立的会话。</summary>
     public Task<PlaybackStopResult> StopAsync(CancellationToken cancellationToken = default)
         => StopAsync(null, cancellationToken);
 
@@ -130,10 +138,16 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             target = session ?? _current?.Id;
         }
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await EnterOperationAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ThrowIfDisposed();
+            // null 固定表示采样时没有目标，不能在排队后升格为通配当前会话。
+            if (target is null)
+            {
+                return new PlaybackStopResult(PlaybackStopStatus.AlreadyIdle, Snapshot, null);
+            }
+
             SessionEntry? entry;
             lock (_sync)
             {
@@ -142,15 +156,13 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
             if (entry is null)
             {
-                return target is null
-                    ? new PlaybackStopResult(PlaybackStopStatus.AlreadyIdle, Snapshot, null)
-                    : new PlaybackStopResult(
-                        PlaybackStopStatus.NotCurrent,
-                        Snapshot,
-                        "目标会话已经停止。");
+                return new PlaybackStopResult(
+                    PlaybackStopStatus.NotCurrent,
+                    Snapshot,
+                    "目标会话已经停止。");
             }
 
-            if (target is not null && entry.Id != target.Value)
+            if (entry.Id != target.Value)
             {
                 return new PlaybackStopResult(
                     PlaybackStopStatus.NotCurrent,
@@ -158,44 +170,38 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
                     "目标会话已被新的会话替换，未触碰当前资源。");
             }
 
-            var release = await ReleaseAsync(entry, cancellationToken).ConfigureAwait(false);
+            var release = await ReleaseAsync(entry).ConfigureAwait(false);
             return release.Succeeded
                 ? new PlaybackStopResult(PlaybackStopStatus.Stopped, Snapshot, null)
                 : new PlaybackStopResult(PlaybackStopStatus.Failed, Snapshot, release.Message);
         }
         finally
         {
-            _gate.Release();
-            DrainNotifications();
+            ExitOperation();
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
+        await EnterOperationAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            if (_disposed)
+            lock (_sync)
             {
-                return;
+                // 冻结新操作与确认资源释放是两件事。重复 Dispose 仍须重试未释放的 owner。
+                _disposed = true;
             }
 
             var entry = _current;
             if (entry is not null)
             {
-                // 尽力释放；失败时只能通过 Faulted 快照暴露，对象本身不再接受新操作。
-                await ReleaseAsync(entry, CancellationToken.None).ConfigureAwait(false);
-            }
-
-            lock (_sync)
-            {
-                _disposed = true;
+                // 失败通过 Faulted 快照暴露，后续 Dispose 可继续清理。
+                await ReleaseAsync(entry).ConfigureAwait(false);
             }
         }
         finally
         {
-            _gate.Release();
-            DrainNotifications();
+            ExitOperation();
         }
     }
 
@@ -226,7 +232,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         var existing = _current;
         if (existing is not null)
         {
-            var release = await ReleaseAsync(existing, cancellationToken).ConfigureAwait(false);
+            var release = await ReleaseAsync(existing).ConfigureAwait(false);
             if (!release.Succeeded)
             {
                 return new PlaybackOpenResult(
@@ -242,6 +248,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var entry = new SessionEntry(sessionId, request);
         lock (_sync)
         {
@@ -276,35 +283,38 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             return new PlaybackOpenResult(PlaybackOpenStatus.Failed, sessionId, Snapshot, ex.Message);
         }
 
+        bool canceled;
+        bool superseded;
         lock (_sync)
         {
-            if (_current?.Id == sessionId)
-            {
-                _current.Backend = backend;
-            }
-        }
-
-        // 创建期间可能有更晚的 Open 进入：此时立刻拆除刚创建的会话，绝不发布为当前会话。
-        if (!IsLatest(sessionId))
-        {
-            var release = await ReleaseAsync(entry, cancellationToken).ConfigureAwait(false);
-            return release.Succeeded
-                ? Superseded(sessionId)
-                : new PlaybackOpenResult(
-                    PlaybackOpenStatus.RejectedNotReleased,
-                    sessionId,
-                    Snapshot,
-                    release.Message);
-        }
-
-        lock (_sync)
-        {
-            if (_current?.Id == sessionId)
+            // 工厂可能忽略取消并正常返回。先接管所有权，再决定能否提交为 Playing。
+            entry.Backend = backend;
+            canceled = cancellationToken.IsCancellationRequested;
+            superseded = !IsLatest(sessionId);
+            if (!canceled && !superseded)
             {
                 _state = PlaybackState.Playing;
                 _message = null;
                 PublishLocked();
             }
+        }
+
+        if (canceled || superseded)
+        {
+            // 独立清理预算：失败时保留 owner/Faulted，优先报告未释放，不能先抛取消。
+            var release = await ReleaseAsync(entry).ConfigureAwait(false);
+            if (!release.Succeeded)
+            {
+                return new PlaybackOpenResult(
+                    PlaybackOpenStatus.RejectedNotReleased, sessionId, Snapshot, release.Message);
+            }
+
+            if (canceled)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return Superseded(sessionId);
         }
 
         return new PlaybackOpenResult(PlaybackOpenStatus.Opened, sessionId, Snapshot, null);
@@ -314,7 +324,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
     /// 释放一个会话。成功返回表示 backend 已停止并清理；失败或超时会把状态置为 Faulted
     /// 并保留 <see cref="_current"/>，等待重试。
     /// </summary>
-    private async Task<ReleaseOutcome> ReleaseAsync(SessionEntry entry, CancellationToken cancellationToken)
+    private async Task<ReleaseOutcome> ReleaseAsync(SessionEntry entry)
     {
         var backend = entry.Backend;
         if (backend is null)
@@ -341,7 +351,14 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
         Task stopTask;
         try
         {
-            stopTask = entry.StopTask ??= backend.StopAsync(CancellationToken.None);
+            // pending 必须复用以防并发 native teardown；成功阶段也复用。
+            // faulted/canceled 只在显式的新一轮清理中重试，不能永久缓存失败。
+            if (entry.StopTask is null || entry.StopTask.IsFaulted || entry.StopTask.IsCanceled)
+            {
+                entry.StopTask = backend.StopAsync(CancellationToken.None);
+            }
+
+            stopTask = entry.StopTask;
         }
         catch (Exception ex)
         {
@@ -382,7 +399,12 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         try
         {
-            var disposal = entry.DisposalTask ??= backend.DisposeAsync().AsTask();
+            if (entry.DisposalTask is null || entry.DisposalTask.IsFaulted || entry.DisposalTask.IsCanceled)
+            {
+                entry.DisposalTask = backend.DisposeAsync().AsTask();
+            }
+
+            var disposal = entry.DisposalTask;
             if (!ReferenceEquals(await Task.WhenAny(disposal, timeoutTask).ConfigureAwait(false), disposal))
             {
                 Observe(disposal);
@@ -457,7 +479,8 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
         lock (_sync)
         {
-            if (_current?.Id != expectedSession || !IsLatest(expectedSession))
+            // 请求 generation 仅用于 Open 仲裁。未提交/取消的请求不能使当前 owner 失去事件资格。
+            if (_current?.Id != expectedSession)
             {
                 return;
             }
@@ -535,9 +558,31 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
             _message,
             _revision);
 
+    private async Task EnterOperationAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        lock (_sync)
+        {
+            _notificationDeferrals++;
+        }
+    }
+
+    private void ExitOperation()
+    {
+        // 先释放 gate 才允许派发。下一操作可能已经进入，因此用计数覆盖交接重叠。
+        _gate.Release();
+        lock (_sync)
+        {
+            _notificationDeferrals--;
+        }
+
+        DrainNotifications();
+    }
+
     /// <summary>
     /// 在内部锁之外按入队顺序派发快照。同一时刻只有一个线程派发；
-    /// 派发期间新入队的通知由当前派发者收尾，避免丢失。
+    /// gate 内（包括工厂/后端同步或跨线程 Publish）只入队，不调用订阅者。
+    /// 派发期间新入队的通知由当前派发者或退出操作的一方收尾，避免丢失。
     /// </summary>
     private void DrainNotifications()
     {
@@ -555,7 +600,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
                     PlaybackSnapshot next;
                     lock (_sync)
                     {
-                        if (_pendingNotifications.Count == 0)
+                        if (_pendingNotifications.Count == 0 || _notificationDeferrals != 0)
                         {
                             break;
                         }
@@ -573,7 +618,7 @@ public sealed class PlaybackCoordinator : IAsyncDisposable
 
             lock (_sync)
             {
-                if (_pendingNotifications.Count == 0)
+                if (_pendingNotifications.Count == 0 || _notificationDeferrals != 0)
                 {
                     return;
                 }

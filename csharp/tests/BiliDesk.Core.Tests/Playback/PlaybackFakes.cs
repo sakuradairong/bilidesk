@@ -7,6 +7,7 @@ internal sealed class FakePlaybackBackend : IPlaybackBackend
 {
     private readonly TaskCompletionSource _stopGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _stopStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _disposeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Action<PlaybackSessionId>? _onStop;
     private int _stopCalls;
     private int _disposeCalls;
@@ -25,11 +26,17 @@ internal sealed class FakePlaybackBackend : IPlaybackBackend
     /// <summary>为 true 时 StopAsync 同步抛出异常。</summary>
     public bool ThrowOnStop { get; set; }
 
+    public Func<CancellationToken, Task>? StopHandler { get; set; }
+
+    public Func<ValueTask>? DisposeHandler { get; set; }
+
     public int StopCalls => Volatile.Read(ref _stopCalls);
 
     public int DisposeCalls => Volatile.Read(ref _disposeCalls);
 
     public Task StopStarted => _stopStarted.Task;
+
+    public Task DisposeStarted => _disposeStarted.Task;
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
@@ -42,7 +49,7 @@ internal sealed class FakePlaybackBackend : IPlaybackBackend
             throw new InvalidOperationException($"fake stop failure: {SessionId}");
         }
 
-        return BlockStop ? _stopGate.Task : Task.CompletedTask;
+        return StopHandler?.Invoke(cancellationToken) ?? (BlockStop ? _stopGate.Task : Task.CompletedTask);
     }
 
     public void CompleteStop() => _stopGate.TrySetResult();
@@ -50,7 +57,8 @@ internal sealed class FakePlaybackBackend : IPlaybackBackend
     public ValueTask DisposeAsync()
     {
         Interlocked.Increment(ref _disposeCalls);
-        return ValueTask.CompletedTask;
+        _disposeStarted.TrySetResult();
+        return DisposeHandler?.Invoke() ?? ValueTask.CompletedTask;
     }
 }
 
@@ -159,6 +167,9 @@ internal sealed class ManualPlaybackTimeProvider : IPlaybackTimeProvider
     private readonly object _sync = new();
     private readonly List<PendingDelay> _pending = new();
     private readonly List<TimeSpan> _requested = new();
+    private readonly TaskCompletionSource _delayStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task DelayStarted => _delayStarted.Task;
 
     public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UnixEpoch;
 
@@ -200,6 +211,7 @@ internal sealed class ManualPlaybackTimeProvider : IPlaybackTimeProvider
                 pending);
         }
 
+        _delayStarted.TrySetResult();
         return pending.Source.Task;
     }
 

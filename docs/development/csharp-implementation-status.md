@@ -43,9 +43,9 @@
 | 检查 | 结果 |
 | --- | --- |
 | 完整 solution `dotnet restore --locked-mode` | 通过 |
-| Core Release 测试 | 27 通过，0 失败，0 跳过 |
+| Core Release 测试 | 53 通过，0 失败，0 跳过（原 27 项 + 本次 26 项） |
 | Infrastructure Release 测试 | 95 通过，0 失败，0 跳过 |
-| 合计跨平台测试 | **122 通过** |
+| 合计跨平台测试 | **148 通过**（原 122 项 + 本次 26 项） |
 | portable `dotnet format --verify-no-changes --no-restore` | 通过 |
 | Windows 测试项目 Release 跨目标编译 | 通过，0 warning / 0 error；未执行测试 |
 | NuGet 全依赖已知漏洞查询 | SQLite 升级后当前源未发现漏洞，不代表完整安全审计 |
@@ -57,6 +57,40 @@
 NuGet 起初选用 SQLite `10.0.0`，漏洞查询发现传递原生包 `2.1.11` 的 High `GHSA-2m69-gcr7-jv3q`；已升级 `Microsoft.Data.Sqlite` 为 `10.0.13`、传递 SQLitePCLRaw `2.1.13` 并刷新所有受影响锁文件。
 
 本机日志：`/tmp/bilidesk-csharp-{locked-restore-final,tests-final,format-final,windows-tests-compile-final,windows-build-probe,dependency-audit-final}.log`；测试 TRX 在 `csharp/tests/*/TestResults/`（均不提交）。CI 将保存其实际运行产物。
+
+## PlaybackCoordinator 并发与生命周期复核修复（2026-11-29）
+
+针对 [独立复现报告](../reviews/cursor-grok47-800749e/README.md) 的全部五项缺陷修复，范围仅为 Core 播放协调器、Core 测试和本状态文档，无依赖或锁文件变更。
+
+1. Stop/Dispose 阶段分别记录任务：pending 和 succeeded 复用，faulted/canceled 允许下一次显式清理重试。超时仍保留 owner，重试不能重入尚未完成的 native 清理；Dispose 失败时也不重复已经成功的 Stop。协调器首次 Dispose 冻结新操作，但后续 Dispose 仍可清理保留的 owner。
+2. request generation 只仲裁 Open 的提交；后端事件使用当前 owner 的 sessionId 及 Opening/Playing 状态判断资格。预取消 Open 在分配 generation 前退出，排队后取消或尚未提交的 Open 也不会屏蔽当前 Playing 会话的 Progress、Failed、EOF。
+3. 无参 Stop 固定调用时采样的目标；null 表示当时空闲，排队后仍返回 AlreadyIdle，绝不停止随后创建的会话。此时返回快照可以包含后来建立的 Playing 会话。
+4. 工厂正常返回后，先接管 backend，再检查取消并决定是否提交 Playing。取消时用独立预算、不可取消的 teardown token 执行 Stop/Dispose；确认释放后才抛出携带调用方 token 的取消异常。清理失败或超时则返回 RejectedNotReleased、保留 owner/Faulted 并允许显式重试，优先暴露资源未释放。提交后的取消不追溯撤销已提交会话。
+5. gate 内只排队通知（包括工厂在同一调用栈或其他线程 Publish）；释放 gate 后串行派发。交接时使用延迟计数，避免前后操作重叠时提前派发。所有通知按 revision 顺序投递，订阅者异常隔离，不保证 UI 线程。回调可以同步读取快照、Stop、Open 或 Dispose；再入操作完成不等待当前派发，其通知在当前回调返回后继续投递。通知是历史快照，可能早于查询到的当前状态；订阅者不能同步等待后续通知或尚未返回的外层操作。
+
+新增 26 项确定性回归用例：
+
+| 测试文件（`csharp/tests/BiliDesk.Core.Tests/Playback/`） | 覆盖 | 用例数 |
+| --- | --- | --- |
+| `PlaybackTeardownRetryTests.cs` | Stop/Dispose 异步失败与取消任务重试、协调器重复 Dispose、超时在途复用、超时后迟到失败再重试 | 12 |
+| `PlaybackOpenRaceTests.cs` | 预取消/排队未提交 Open 的活跃事件、空闲采样 Stop、创建取消后的释放/失败/超时及恢复 | 8 |
+| `PlaybackNotificationReentrancyTests.cs` | 工厂同线程/跨线程事件内同步查询及 Stop/Open/Dispose，再入通知顺序 | 6 |
+
+调度由 TCS、手动超时源驱动；只在精确排队测试中反射读取私有 gate，不增加生产测试接口。不使用 sleep；真实时间 WaitAsync 仅作挂死保护。回调内异常单独保存并在测试线程断言，避免被订阅者异常隔离掩盖。
+
+先在旧实现运行新增 26 项：**24 失败、2 通过**（两项原本就通过的在途复用用例保留为约束）；修复后 **26 全通过**。完整 Release 验证为 Core **53** + Infrastructure **95** = **148**，0 失败、0 跳过。Linux 使用 SDK `10.0.402`，执行命令如下（工作目录 `csharp/`）：
+
+```sh
+dotnet restore BiliDesk.Portable.slnx --locked-mode
+dotnet test BiliDesk.Portable.slnx -c Release --no-restore --logger 'trx;LogFileName=playback-portable-final.trx'
+dotnet format BiliDesk.Portable.slnx --verify-no-changes --no-restore
+dotnet restore tests/BiliDesk.Windows.Tests --locked-mode
+dotnet build tests/BiliDesk.Windows.Tests -c Release --no-restore
+```
+
+两次 locked restore、portable 测试与格式检查均通过；Windows 测试工程跨编译通过，**0 warning / 0 error**，未在 Linux 执行 Windows 测试或 WinUI XAML 编译。本次跨编译不能替代下面的 Windows 真机门禁。
+
+本机日志：`/tmp/bilidesk-playback-{regressions-before,regressions-after,portable-final,format-final,windows-restore,windows-compile-final}.log`；TRX 在 Core/Infrastructure 工程的 `TestResults/`，均不提交。开始前对现有 11 个已修改文件、其他未跟踪文件及 git index 保存指纹，结束时核对；没有暂存、提交或 push。
 
 ## 下一道门禁
 
